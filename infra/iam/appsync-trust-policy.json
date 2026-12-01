@@ -1,0 +1,15 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlyThisAppSyncApi",
+      "Effect": "Allow",
+      "Principal": { "Service": "appsync.amazonaws.com" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": { "aws:SourceAccount": "387512137801" },
+        "ArnLike": { "aws:SourceArn": "arn:aws:appsync:ap-northeast-2:387512137801:apis/4hzafcnyb5aljdq2ebsh3vw42y" }
+      }
+    }
+  ]
+}

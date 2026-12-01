@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 aws s3 sync $root "s3://$Bucket" `
-  --exclude ".git/*" --exclude ".claude/*" --exclude "scripts/*" `
+  --exclude ".git/*" --exclude ".claude/*" --exclude "scripts/*" --exclude "infra/*" `
   --exclude "README.md" --exclude "CLAUDE.md" --exclude ".gitignore"
 
 if ($DistributionId) {

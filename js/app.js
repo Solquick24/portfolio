@@ -1,9 +1,10 @@
 // 자기소개 웹앱 (S01~S05) 동작 스크립트
-// 방명록은 다음 단계에서 AppSync(GraphQL)와 DynamoDB에 연결한다.
-// 연결 전까지 GUESTBOOK.apiUrl이 비어 있으면 입력 검사만 하고 저장은 하지 않는다.
+// 방명록(S05)은 AppSync GraphQL API를 거쳐 DynamoDB Guestbook 테이블에 저장하고 조회한다.
+// API 키 인증은 로그인 없는 공개 사이트용이라 키가 브라우저에 그대로 보인다.
+// 그래서 키에 만료일을 두고, 서버(리졸버)에서 입력값을 다시 검사한다.
 const GUESTBOOK = {
-  apiUrl: "",   // AppSync GraphQL 엔드포인트 (다음 주차에 입력)
-  apiKey: "",   // AppSync API 키 (다음 주차에 입력)
+  apiUrl: "https://kekmrkhdg5fafheubg4y54ds2u.appsync-api.ap-northeast-2.amazonaws.com/graphql",
+  apiKey: "da2-53dl7ic55vefna2quv6tsbplea",   // 만료: 2027-11-30, 만료 전에 새 키로 교체
   pageSize: 10,
   cooldownMs: 30000,
 };
@@ -112,6 +113,108 @@ $("#copy-email").addEventListener("click", async () => {
 
 /* ---------- S05 방명록 ---------- */
 const gbEnabled = () => Boolean(GUESTBOOK.apiUrl && GUESTBOOK.apiKey);
+const COOLDOWN_KEY = "gb-last-post";
+
+const LIST_QUERY = `query ListEntries($limit: Int, $nextToken: String) {
+  listEntries(limit: $limit, nextToken: $nextToken) {
+    items { id name message createdAt }
+    nextToken
+  }
+}`;
+
+const CREATE_MUTATION = `mutation CreateEntry($name: String!, $message: String!) {
+  createEntry(name: $name, message: $message) { id name message createdAt }
+}`;
+
+let gbNextToken = null;
+let gbLoading = false;
+
+// AppSync GraphQL 호출. GraphQL 오류는 HTTP 200으로 와도 errors 배열에 담겨 오므로 둘 다 확인한다.
+async function gql(query, variables) {
+  const res = await fetch(GUESTBOOK.apiUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": GUESTBOOK.apiKey },
+    body: JSON.stringify({ query, variables }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || (body.errors && body.errors.length)) {
+    const first = body.errors && body.errors[0];
+    const err = new Error(first ? first.message : `HTTP ${res.status}`);
+    err.type = first ? first.errorType : "HttpError";
+    throw err;
+  }
+  return body.data;
+}
+
+const KST = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+// 저장은 UTC(ISO 8601), 화면은 한국 시간 "2026.11.17 16:47" 형식
+function formatTime(iso) {
+  const parts = {};
+  KST.formatToParts(new Date(iso)).forEach((p) => { parts[p.type] = p.value; });
+  return `${parts.year}.${parts.month}.${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+function setStatus(text, isError) {
+  const status = $("#gb-status");
+  status.textContent = text;
+  status.classList.toggle("is-error", Boolean(isError));
+}
+
+// textContent로만 넣어서 입력한 HTML 태그가 실행되지 않고 글자 그대로 보인다.
+function entryItem(entry) {
+  const li = el("li", "gb-item");
+  const meta = el("div", "gb-meta");
+  const time = el("time", "", formatTime(entry.createdAt));
+  time.dateTime = entry.createdAt;
+  meta.append(el("span", "gb-author", entry.name), time);
+  li.append(meta, el("p", "gb-text", entry.message));
+  return li;
+}
+
+function showListMessage(text, withRetry) {
+  const li = el("li", "gb-empty");
+  li.append(el("p", "muted", text));
+  if (withRetry) {
+    const retry = el("button", "btn btn-ghost", "다시 시도");
+    retry.type = "button";
+    retry.addEventListener("click", () => loadEntries(true));
+    li.append(retry);
+  }
+  $("#gb-list").replaceChildren(li);
+}
+
+async function loadEntries(reset) {
+  if (gbLoading) return;
+  gbLoading = true;
+  const more = $("#gb-more");
+  more.disabled = true;
+  try {
+    const data = await gql(LIST_QUERY, {
+      limit: GUESTBOOK.pageSize,
+      nextToken: reset ? null : gbNextToken,
+    });
+    const { items, nextToken } = data.listEntries;
+    const list = $("#gb-list");
+    if (reset) list.replaceChildren();
+    items.forEach((entry) => list.append(entryItem(entry)));
+    gbNextToken = nextToken;
+    if (!list.querySelector(".gb-item")) {
+      showListMessage("아직 방명록이 없습니다. 첫 방명록을 남겨 주세요.");
+    }
+    // 남은 글이 딱 pageSize개였으면 nextToken이 오지만 다음 조회는 비어 있을 수 있다.
+    more.classList.toggle("hidden", !nextToken || (!reset && items.length === 0));
+  } catch (e) {
+    if (reset) showListMessage("방명록을 불러오지 못했습니다.", true);
+    else setStatus("글을 더 불러오지 못했습니다. 다시 눌러 주세요.", true);
+  } finally {
+    gbLoading = false;
+    more.disabled = false;
+  }
+}
 
 function validate(name, message) {
   const errors = {};
@@ -120,23 +223,53 @@ function validate(name, message) {
   return errors;
 }
 
+// 같은 브라우저에서 30초 안에 다시 남기지 못하게 마지막 작성 시각을 기억한다.
+function cooldownLeft() {
+  let last = 0;
+  try { last = Number(localStorage.getItem(COOLDOWN_KEY)) || 0; } catch { last = 0; }
+  return Math.max(0, GUESTBOOK.cooldownMs - (Date.now() - last));
+}
+
 $("#gb-message").addEventListener("input", (e) => {
   $("#gb-counter").textContent = `${e.target.value.length} / 200`;
 });
 
-$("#gb-form").addEventListener("submit", (e) => {
+$("#gb-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = $("#gb-name").value.trim();
   const message = $("#gb-message").value.trim();
   const errors = validate(name, message);
   $("#gb-name-error").textContent = errors.name || "";
   $("#gb-message-error").textContent = errors.message || "";
+  setStatus("");
   if (Object.keys(errors).length) return;
   if (!gbEnabled()) {
-    $("#gb-status").textContent = "방명록 저장 기능은 준비 중입니다.";
+    setStatus("방명록 저장 기능은 준비 중입니다.", true);
     return;
   }
-  // 다음 주차: AppSync createEntry 뮤테이션 호출 후 목록 맨 위에 추가
+  const wait = cooldownLeft();
+  if (wait > 0) {
+    setStatus(`${Math.ceil(wait / 1000)}초 뒤에 다시 남길 수 있습니다.`, true);
+    return;
+  }
+  const submit = $("#gb-submit");
+  submit.disabled = true;   // 요청이 끝날 때까지 막아서 같은 글이 두 번 저장되지 않게 한다.
+  try {
+    const data = await gql(CREATE_MUTATION, { name, message });
+    const list = $("#gb-list");
+    const empty = list.querySelector(".gb-empty");
+    if (empty) empty.remove();
+    list.prepend(entryItem(data.createEntry));
+    $("#gb-form").reset();
+    $("#gb-counter").textContent = "0 / 200";
+    try { localStorage.setItem(COOLDOWN_KEY, String(Date.now())); } catch { /* 저장소를 못 쓰면 제한 없이 둔다 */ }
+    setStatus("방명록이 등록되었습니다.");
+    setTimeout(() => setStatus(""), 2000);
+  } catch (err) {
+    setStatus(err.type === "ValidationError" ? err.message : "저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", true);
+  } finally {
+    submit.disabled = false;
+  }
 });
 
 function initGuestbook() {
@@ -144,8 +277,9 @@ function initGuestbook() {
     $("#gb-submit").disabled = true;
     return;
   }
-  $("#guestbook-notice").textContent = "이름과 메시지를 남겨 주세요.";
-  // 다음 주차: AppSync listEntries 쿼리로 최신순 10개 조회
+  $("#guestbook-notice").textContent = "이름과 메시지를 남겨 주세요. 최신 글부터 10개씩 보여 줍니다.";
+  $("#gb-more").addEventListener("click", () => loadEntries(false));
+  loadEntries(true);
 }
 
 loadProjects();

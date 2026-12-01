@@ -12,8 +12,13 @@ Claude Code로 코드를 고친다 → GitHub(Solquick24/portfolio)에 push → 
 - S3 버킷: solquick24-portfolio (퍼블릭 액세스 차단 유지)
 - CloudFront: 배포 ID E3EBX10YEJY6LC, 주소 https://d3b09ii6vr1zn8.cloudfront.net
 - OAC: solquick24-portfolio-oac로만 S3에 접근, 기본 루트 객체 index.html
+- DynamoDB: Guestbook (pk/sk, 온디맨드)
+- AppSync: portfolio-guestbook-api (API ID 4hzafcnyb5aljdq2ebsh3vw42y, API 키 인증)
+- IAM 역할: service-role/appsync-portfolio-guestbook-role (Guestbook에 Query, PutItem만)
 
 ## 지켜야 할 것
 - S3 버킷의 퍼블릭 액세스 차단을 풀지 않는다. 접근은 CloudFront OAC로만 한다.
 - 액세스 키 같은 자격 증명을 저장소에 넣지 않는다.
 - 프로젝트 내용은 `data/projects.json`만 고치면 된다.
+- 스키마나 리졸버를 고치면 `infra/appsync/`의 파일을 고친 뒤 AWS CLI로 다시 올린다 (`AWS_CLI_FILE_ENCODING=UTF-8`).
+- AppSync API 키는 만료(2027-11-30) 전에 새로 발급해 `js/app.js`의 GUESTBOOK.apiKey를 바꾼다.
