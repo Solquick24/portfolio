@@ -232,6 +232,12 @@ function cooldownLeft() {
 
 $("#gb-message").addEventListener("input", (e) => {
   $("#gb-counter").textContent = `${e.target.value.length} / 200`;
+  $("#gb-message-error").textContent = "";
+});
+
+// 다시 입력하기 시작하면 이전 제출 때 띄운 오류 문구를 지운다.
+$("#gb-name").addEventListener("input", () => {
+  $("#gb-name-error").textContent = "";
 });
 
 $("#gb-form").addEventListener("submit", async (e) => {
